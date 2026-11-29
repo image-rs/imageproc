@@ -61,6 +61,24 @@ pub enum MatchTemplateMethod {
     /// $$
     ///
     CrossCorrelationNormalized,
+    /// Cross correlation after subtracting the mean of the template and the mean of the
+    /// current image region. Adding a constant to either does not change the score.
+    /// Larger values indicate a better match. This is the OpenCV `TM_CCOEFF` formula.
+    ///
+    /// For template values $T$, image region values $I$, and mask weights $M$ (all ones
+    /// without a mask), the score is
+    /// $$
+    /// \sum M^2 (T - \bar T)(I - \bar I), \qquad
+    /// \bar T = \frac{\sum M T}{\sum M}, \quad \bar I = \frac{\sum M I}{\sum M}.
+    /// $$
+    /// An all-zero mask gives a score of zero.
+    ZeroMeanCrossCorrelation,
+    /// Divides [`ZeroMeanCrossCorrelation`](Self::ZeroMeanCrossCorrelation) by
+    /// $\sqrt{\sum M^2(T-\bar T)^2 \cdot \sum M^2(I-\bar I)^2}$.
+    /// A score of 1 indicates perfect positive correlation, and -1 indicates perfect
+    /// negative correlation, as in the OpenCV `TM_CCOEFF_NORMED` formula.
+    /// The score is zero if either centered input has zero norm.
+    ZeroMeanCrossCorrelationNormalized,
 }
 
 /// Slides a `template` over an `image` and scores the match at each point using
@@ -88,6 +106,8 @@ pub fn match_template(
         M::SumOfSquaredErrorsNormalized => methods::SseNormalized::match_template(input),
         M::CrossCorrelation => methods::Ccorr::match_template(input),
         M::CrossCorrelationNormalized => methods::CcorrNormalized::match_template(input),
+        M::ZeroMeanCrossCorrelation => methods::Ccoeff::<false>::match_template(input),
+        M::ZeroMeanCrossCorrelationNormalized => methods::Ccoeff::<true>::match_template(input),
     }
 }
 
@@ -106,6 +126,10 @@ pub fn match_template_parallel(
         M::SumOfSquaredErrorsNormalized => methods::SseNormalized::match_template_parallel(input),
         M::CrossCorrelation => methods::Ccorr::match_template_parallel(input),
         M::CrossCorrelationNormalized => methods::CcorrNormalized::match_template_parallel(input),
+        M::ZeroMeanCrossCorrelation => methods::Ccoeff::<false>::match_template_parallel(input),
+        M::ZeroMeanCrossCorrelationNormalized => {
+            methods::Ccoeff::<true>::match_template_parallel(input)
+        }
     }
 }
 
@@ -136,6 +160,10 @@ pub fn match_template_with_mask(
         M::SumOfSquaredErrorsNormalized => methods::SseNormalizedWithMask::match_template(input),
         M::CrossCorrelation => methods::CcorrWithMask::match_template(input),
         M::CrossCorrelationNormalized => methods::CcorrNormalizedWithMask::match_template(input),
+        M::ZeroMeanCrossCorrelation => methods::CcoeffWithMask::<false>::match_template(input),
+        M::ZeroMeanCrossCorrelationNormalized => {
+            methods::CcoeffWithMask::<true>::match_template(input)
+        }
     }
 }
 
@@ -158,6 +186,12 @@ pub fn match_template_with_mask_parallel(
         M::CrossCorrelation => methods::CcorrWithMask::match_template_parallel(input),
         M::CrossCorrelationNormalized => {
             methods::CcorrNormalizedWithMask::match_template_parallel(input)
+        }
+        M::ZeroMeanCrossCorrelation => {
+            methods::CcoeffWithMask::<false>::match_template_parallel(input)
+        }
+        M::ZeroMeanCrossCorrelationNormalized => {
+            methods::CcoeffWithMask::<true>::match_template_parallel(input)
         }
     }
 }
@@ -375,6 +409,102 @@ mod methods {
         }
     }
 
+    pub struct Ccoeff<const NORMALIZED: bool> {
+        weight_sum: f64,
+        template_mean: f64,
+        template_energy: f64,
+    }
+
+    impl<const NORMALIZED: bool> Ccoeff<NORMALIZED> {
+        fn from_pixels(pixels: impl Iterator<Item = (u8, u8)> + Clone) -> Self {
+            let mut weight_sum = 0.0;
+            let mut weighted_sum = 0.0;
+            for (t, m) in pixels.clone() {
+                weight_sum += f64::from(m);
+                weighted_sum += f64::from(m) * f64::from(t);
+            }
+            let template_mean = if weight_sum > 0.0 {
+                weighted_sum / weight_sum
+            } else {
+                0.0
+            };
+            let template_energy = if NORMALIZED {
+                pixels
+                    .map(|(t, m)| (f64::from(m) * (f64::from(t) - template_mean)).powi(2))
+                    .sum()
+            } else {
+                0.0
+            };
+            Self {
+                weight_sum,
+                template_mean,
+                template_energy,
+            }
+        }
+
+        fn score(&self, pixels: impl Iterator<Item = (u8, u8, u8)> + Clone) -> f32 {
+            if self.weight_sum == 0.0 {
+                return 0.0;
+            }
+            let image_mean = pixels
+                .clone()
+                .map(|(i, _, m)| f64::from(i) * f64::from(m))
+                .sum::<f64>()
+                / self.weight_sum;
+            let mut score = 0.0;
+            let mut image_energy = 0.0;
+            for (i, t, m) in pixels {
+                let image = f64::from(m) * (f64::from(i) - image_mean);
+                let template = f64::from(m) * (f64::from(t) - self.template_mean);
+                score += image * template;
+                if NORMALIZED {
+                    image_energy += image * image;
+                }
+            }
+            if !NORMALIZED {
+                return score as f32;
+            }
+            let norm = (self.template_energy * image_energy).sqrt();
+            if norm > 0.0 {
+                (score / norm) as f32
+            } else {
+                0.0
+            }
+        }
+    }
+
+    impl<'a, const NORMALIZED: bool> MatchTemplate<'a> for Ccoeff<NORMALIZED> {
+        type Input = ImageTemplate<'a>;
+        fn init(input: &Self::Input) -> Self {
+            Self::from_pixels(input.template.pixels().map(|t| (t[0], 1)))
+        }
+        fn score_at(&self, at: (u32, u32), input: &Self::Input) -> f32 {
+            self.score(
+                input
+                    .window_pixels(at)
+                    .zip(input.template.pixels())
+                    .map(|(i, t)| (i, t[0], 1)),
+            )
+        }
+    }
+
+    pub struct CcoeffWithMask<const NORMALIZED: bool>(Ccoeff<NORMALIZED>);
+    impl<'a, const NORMALIZED: bool> MatchTemplate<'a> for CcoeffWithMask<NORMALIZED> {
+        type Input = ImageTemplateMask<'a>;
+        fn init(input: &Self::Input) -> Self {
+            let pixels = input.inner.template.pixels().zip(input.mask.pixels());
+            Self(Ccoeff::from_pixels(pixels.map(|(t, m)| (t[0], m[0]))))
+        }
+        fn score_at(&self, at: (u32, u32), input: &Self::Input) -> f32 {
+            let pixels = input
+                .inner
+                .window_pixels(at)
+                .zip(input.inner.template.pixels())
+                .zip(input.mask.pixels());
+            self.0.score(pixels.map(|((i, t), m)| (i, t[0], m[0])))
+        }
+    }
+
     fn square_sum(input: &GrayImage) -> f32 {
         input.iter().map(|&x| x as f32 * x as f32).sum()
     }
@@ -401,6 +531,14 @@ impl<'a> ImageTemplate<'a> {
             "image height must be greater than or equal to template height"
         );
         Self { image, template }
+    }
+    fn window_pixels(&self, (x, y): (u32, u32)) -> impl Iterator<Item = u8> + Clone + '_ {
+        (y..y + self.template.height()).flat_map(move |row| {
+            let start = row as usize * self.image.width() as usize + x as usize;
+            self.image.as_raw()[start..start + self.template.width() as usize]
+                .iter()
+                .copied()
+        })
     }
     unsafe fn slide_window_at(&self, (x, y): (u32, u32), mut for_each: impl FnMut(f32, f32)) {
         let (image, template) = (self.image, self.template);
@@ -513,6 +651,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use MatchTemplateMethod::{ZeroMeanCrossCorrelation, ZeroMeanCrossCorrelationNormalized};
     use image::GrayImage;
 
     #[test]
@@ -812,6 +951,79 @@ mod tests {
                 &mask,
             );
             assert_pixels_eq!(actual_parallel, expected);
+        }
+    }
+
+    #[test]
+    fn match_template_mean_centered_brightness_shift() {
+        let template = gray_image!(
+            10, 20;
+            30, 40
+        );
+        let image = gray_image!(
+            18, 25, 110, 120;
+            28, 35, 130, 140
+        );
+        let raw = gray_image!(type: f32, 270.0, 1200.0, 500.0);
+        let normalized = gray_image!(type: f32,
+            270.0 / (149.0 * 500.0_f32).sqrt(), 1200.0 / (8350.0 * 500.0_f32).sqrt(), 1.0
+        );
+        for (method, expected) in [
+            (ZeroMeanCrossCorrelation, raw),
+            (ZeroMeanCrossCorrelationNormalized, normalized),
+        ] {
+            let scores = match_template(&image, &template, method);
+            assert_pixels_eq_within!(scores, expected, 1e-6);
+            #[cfg(feature = "rayon")]
+            assert_pixels_eq!(match_template_parallel(&image, &template, method), scores);
+        }
+    }
+
+    #[test]
+    fn match_template_mean_centered_with_mask() {
+        let image = gray_image!(1, 4, 2; 2, 1, 3; 3, 3, 4);
+        let template = gray_image!(1, 2; 3, 4);
+        let mask = gray_image!(0, 1; 2, 3);
+        let raw = gray_image!(type: f32,
+            -73.0 / 9.0, 61.0 / 9.0;
+             34.0 / 9.0, 13.0 / 3.0
+        );
+        let normalized = gray_image!(type: f32, -0.9779515, 0.7936145; 0.7370435, 0.9285714);
+        for (method, expected) in [
+            (ZeroMeanCrossCorrelation, raw),
+            (ZeroMeanCrossCorrelationNormalized, normalized),
+        ] {
+            let scores = match_template_with_mask(&image, &template, method, &mask);
+            assert_pixels_eq_within!(scores, expected, 1e-6);
+            #[cfg(feature = "rayon")]
+            assert_pixels_eq!(
+                match_template_with_mask_parallel(&image, &template, method, &mask),
+                scores
+            );
+        }
+    }
+
+    #[test]
+    fn match_template_mean_centered_zero_norm() {
+        let image = gray_image!(20, 10);
+        let template = gray_image!(10, 20);
+        let flat = gray_image!(7, 7);
+        let zero = gray_image!(type: f32, 0.0);
+        assert_pixels_eq!(
+            match_template(&image, &template, ZeroMeanCrossCorrelationNormalized),
+            gray_image!(type: f32, -1.0)
+        );
+        for method in [ZeroMeanCrossCorrelation, ZeroMeanCrossCorrelationNormalized] {
+            assert_pixels_eq!(match_template(&image, &flat, method), zero);
+            assert_pixels_eq!(match_template(&flat, &template, method), zero);
+            assert_pixels_eq!(
+                match_template_with_mask(&image, &template, method, &gray_image!(0, 0)),
+                zero
+            );
+            assert_pixels_eq!(
+                match_template_with_mask(&image, &template, method, &gray_image!(0, 3)),
+                zero
+            );
         }
     }
 
