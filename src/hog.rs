@@ -381,7 +381,7 @@ pub fn render_hist_grid(star_side: u32, grid: &View3d<'_, f32>, signed: bool) ->
             let x_window = x as u32 * star_side;
             let mut window = out.sub_image(x_window, y_window, star_side, star_side);
             let hist = grid.inner_slice(x, y);
-            draw_star_mut(window.inner_mut(), hist, signed);
+            draw_star_mut(&mut *window, hist, signed);
         }
     }
 
@@ -684,6 +684,163 @@ mod tests {
 
         let desc_unsigned = hog(&image, opts_unsigned);
         test::black_box(desc_unsigned.unwrap());
+    }
+
+    #[test]
+    fn test_hog_spec_cell_side_must_divide_width() {
+        let opts = HogOptions::new(8, true, 4, 1, 1);
+        let expected = "Invalid HoG options: cell side 4 does not evenly divide width 10";
+        assert_eq!(HogSpec::from_options(10, 8, opts), Err(expected.to_owned()));
+    }
+
+    #[test]
+    fn test_hog_spec_cell_side_must_divide_height() {
+        let opts = HogOptions::new(8, true, 4, 1, 1);
+        let expected = "Invalid HoG options: cell side 4 does not evenly divide height 10";
+        assert_eq!(HogSpec::from_options(8, 10, opts), Err(expected.to_owned()));
+    }
+
+    #[test]
+    fn test_hog_spec_reports_all_cell_errors() {
+        let opts = HogOptions::new(8, true, 4, 1, 1);
+        let expected = "Invalid HoG options: cell side 4 does not evenly divide width 10, \
+			cell side 4 does not evenly divide height 6";
+        assert_eq!(HogSpec::from_options(10, 6, opts), Err(expected.to_owned()));
+    }
+
+    #[test]
+    fn test_hog_returns_error_for_incompatible_options() {
+        let image = GrayImage::new(10, 8);
+        let opts = HogOptions::new(8, true, 4, 1, 1);
+        assert_eq!(
+            hog(&image, opts),
+            Err("Invalid HoG options: cell side 4 does not evenly divide width 10".to_owned())
+        );
+    }
+
+    #[test]
+    fn test_hog_descriptor_length_matches_spec() {
+        let image = GrayImage::from_fn(16, 12, |x, y| Luma([(x * 13 + y * 7) as u8]));
+        let opts = HogOptions::new(9, false, 4, 2, 1);
+        let spec = HogSpec::from_options(16, 12, opts).unwrap();
+        assert_eq!(hog(&image, opts).unwrap().len(), spec.descriptor_length());
+    }
+
+    #[test]
+    fn test_hog_uniform_image_is_all_zeros() {
+        let image = GrayImage::from_pixel(8, 8, Luma([100]));
+        let descriptor = hog(&image, HogOptions::new(8, true, 4, 2, 1)).unwrap();
+        assert!(descriptor.iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn test_hog_opposite_gradients() {
+        // Brightness increases to the right in one image and to the left in the other,
+        // so the gradient directions differ by exactly pi.
+        let rightwards = GrayImage::from_fn(8, 8, |x, _| Luma([(x * 20) as u8]));
+        let leftwards = GrayImage::from_fn(8, 8, |x, _| Luma([(140 - x * 20) as u8]));
+
+        let max_abs_diff = |a: Vec<f32>, b: Vec<f32>| {
+            assert_eq!(a.len(), b.len());
+            a.iter()
+                .zip(&b)
+                .map(|(x, y)| (x - y).abs())
+                .fold(0f32, f32::max)
+        };
+
+        // Unsigned gradients treat opposite directions as equal. Not exactly: `atan2` may
+        // return a value just below `f32::consts::PI` for a leftward gradient, leaking
+        // ~1e-7 of its weight into the neighbouring bin.
+        let unsigned = HogOptions::new(4, false, 4, 2, 1);
+        let diff = max_abs_diff(
+            hog(&rightwards, unsigned).unwrap(),
+            hog(&leftwards, unsigned).unwrap(),
+        );
+        assert!(diff < 1e-5, "unsigned descriptors differ by {diff}");
+
+        // Signed gradients distinguish them.
+        let signed = HogOptions::new(4, true, 4, 2, 1);
+        let diff = max_abs_diff(
+            hog(&rightwards, signed).unwrap(),
+            hog(&leftwards, signed).unwrap(),
+        );
+        assert!(diff > 0.1, "signed descriptors differ by only {diff}");
+    }
+
+    /// A histogram grid with the given dimensions and a single non-zero entry.
+    fn grid_with_value(lengths: [usize; 3], at: [usize; 3], value: f32) -> Array3d<f32> {
+        let mut grid = Array3d::new(lengths);
+        *grid.view_mut().at_mut(at) = value;
+        grid
+    }
+
+    #[test]
+    fn test_render_hist_grid_dimensions() {
+        let mut grid = Array3d::<f32>::new([4, 3, 2]);
+        let rendered = render_hist_grid(7, &grid.view_mut(), true);
+        assert_eq!(rendered.dimensions(), (21, 14));
+    }
+
+    #[test]
+    fn test_render_hist_grid_zero_histograms_are_black() {
+        let mut grid = Array3d::<f32>::new([4, 3, 2]);
+        for signed in [true, false] {
+            let rendered = render_hist_grid(9, &grid.view_mut(), signed);
+            assert!(rendered.pixels().all(|p| p[0] == 0));
+        }
+    }
+
+    #[test]
+    fn test_render_hist_grid_draws_only_inside_nonzero_cell() {
+        // 2x2 cells; only the top-right cell (x = 1, y = 0) has a non-zero bucket.
+        let mut grid = grid_with_value([1, 2, 2], [0, 1, 0], 255.0);
+        let star_side = 9;
+        let rendered = render_hist_grid(star_side, &grid.view_mut(), false);
+
+        let mut lit = 0;
+        for (x, y, p) in rendered.enumerate_pixels() {
+            if p[0] > 0 {
+                lit += 1;
+                assert!(
+                    (star_side..2 * star_side).contains(&x) && y < star_side,
+                    "pixel ({x}, {y}) lit outside the top-right cell"
+                );
+            }
+        }
+        assert!(lit > 0);
+    }
+
+    #[test]
+    fn test_render_hist_grid_ray_directions() {
+        // One 9x9 cell centred on (4, 4) with 4 orientation buckets. Bucket 0 points
+        // down (+y). Signed bucket 2 is at angle pi, so it points up.
+        let star_side = 9;
+        let (below, above) = ((4, 7), (4, 1));
+
+        let mut grid = grid_with_value([4, 1, 1], [0, 0, 0], 255.0);
+        let signed = render_hist_grid(star_side, &grid.view_mut(), true);
+        assert_eq!(signed.get_pixel(below.0, below.1)[0], 255);
+        assert_eq!(signed.get_pixel(above.0, above.1)[0], 0);
+
+        // Unsigned buckets also draw the opposite ray.
+        let unsigned = render_hist_grid(star_side, &grid.view_mut(), false);
+        assert_eq!(unsigned.get_pixel(below.0, below.1)[0], 255);
+        assert_eq!(unsigned.get_pixel(above.0, above.1)[0], 255);
+
+        let mut grid = grid_with_value([4, 1, 1], [2, 0, 0], 255.0);
+        let signed_up = render_hist_grid(star_side, &grid.view_mut(), true);
+        assert_eq!(signed_up.get_pixel(below.0, below.1)[0], 0);
+        assert_eq!(signed_up.get_pixel(above.0, above.1)[0], 255);
+    }
+
+    #[test]
+    fn test_render_hist_grid_intensity_is_clamped() {
+        let star_side = 9;
+        for (value, expected) in [(100.0, 100), (1000.0, 255), (-5.0, 0)] {
+            let mut grid = grid_with_value([4, 1, 1], [0, 0, 0], value);
+            let rendered = render_hist_grid(star_side, &grid.view_mut(), true);
+            assert_eq!(rendered.get_pixel(4, 7)[0], expected, "value {value}");
+        }
     }
 }
 
