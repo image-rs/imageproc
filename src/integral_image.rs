@@ -588,6 +588,155 @@ mod tests {
         assert_eq!(get_column_running_sum(&img, 1, padding), [2, 4, 8, 14, 20]);
     }
 
+    #[test]
+    fn test_integral_image_rgba() {
+        let image = rgba_image!(
+            [1, 11, 21, 31], [2, 12, 22, 32], [3, 13, 23, 33];
+            [4, 14, 24, 34], [5, 15, 25, 35], [6, 16, 26, 36]);
+
+        let expected = rgba_image!(type: u32,
+            [0, 0, 0, 0], [0,  0,  0,   0], [ 0,  0,  0,   0], [ 0,  0,   0,   0];
+            [0, 0, 0, 0], [1, 11, 21,  31], [ 3, 23, 43,  63], [ 6, 36,  66,  96];
+            [0, 0, 0, 0], [5, 25, 45,  65], [12, 52, 92, 132], [21, 81, 141, 201]);
+
+        assert_pixels_eq!(integral_image::<_, u32>(&image), expected);
+    }
+
+    #[test]
+    fn test_integral_squared_image_rgba() {
+        let image = rgba_image!(
+            [1, 2, 3, 4], [5, 6, 7, 8];
+            [9, 10, 11, 12], [13, 14, 15, 16]);
+
+        // Bottom-right entry of each channel is the sum of squares of that channel.
+        let expected = rgba_image!(type: u32,
+            [0, 0, 0, 0], [ 0,   0,   0,   0], [  0,   0,   0,   0];
+            [0, 0, 0, 0], [ 1,   4,   9,  16], [ 26,  40,  58,  80];
+            [0, 0, 0, 0], [82, 104, 130, 160], [276, 336, 404, 480]);
+
+        assert_pixels_eq!(integral_squared_image::<_, u32>(&image), expected);
+    }
+
+    #[test]
+    fn test_sum_image_pixels_rgba() {
+        let image = rgba_image!(
+            [1,  2,  3,  4], [ 5,  6,  7,  8];
+            [9, 10, 11, 12], [13, 14, 15, 16]);
+
+        let integral = integral_image::<_, u32>(&image);
+
+        // Single pixels
+        assert_eq!(sum_image_pixels(&integral, 0, 0, 0, 0), [1, 2, 3, 4]);
+        assert_eq!(sum_image_pixels(&integral, 1, 1, 1, 1), [13, 14, 15, 16]);
+        // Top row
+        assert_eq!(sum_image_pixels(&integral, 0, 0, 1, 0), [6, 8, 10, 12]);
+        // Right column
+        assert_eq!(sum_image_pixels(&integral, 1, 0, 1, 1), [18, 20, 22, 24]);
+        // Whole image
+        assert_eq!(sum_image_pixels(&integral, 0, 0, 1, 1), [28, 32, 36, 40]);
+    }
+
+    #[test]
+    fn test_integral_image_rgba_u64_does_not_overflow_u8() {
+        let image = Image::from_pixel(3, 2, image::Rgba([255u8; 4]));
+        let integral = integral_image::<_, u64>(&image);
+        assert_eq!(sum_image_pixels(&integral, 0, 0, 2, 1), [6 * 255u64; 4]);
+    }
+
+    #[test]
+    fn test_integral_image_empty() {
+        for (width, height) in [(0, 0), (0, 3), (3, 0)] {
+            let image = GrayImage::new(width, height);
+            let integral = integral_image::<_, u32>(&image);
+            assert_eq!(integral.dimensions(), (width + 1, height + 1));
+            assert!(integral.pixels().all(|p| p[0] == 0));
+
+            let squared = integral_squared_image::<_, u32>(&image);
+            assert_eq!(squared.dimensions(), (width + 1, height + 1));
+            assert!(squared.pixels().all(|p| p[0] == 0));
+        }
+    }
+
+    #[test]
+    fn test_variance() {
+        let image = gray_image!(
+            1, 2, 3;
+            4, 5, 6);
+        let integral = integral_image::<_, u32>(&image);
+        let integral_squared = integral_squared_image::<_, u32>(&image);
+
+        // Single pixel has zero variance
+        assert_eq!(variance(&integral, &integral_squared, 1, 1, 1, 1), 0.0);
+        // Top row: mean 2, variance (1 + 0 + 1) / 3
+        assert_eq!(
+            variance(&integral, &integral_squared, 0, 0, 2, 0),
+            2.0 / 3.0
+        );
+        // Left column: mean 2.5, variance (2.25 + 2.25) / 2
+        assert_eq!(variance(&integral, &integral_squared, 0, 0, 0, 1), 2.25);
+        // Whole image: mean 3.5, variance 17.5 / 6
+        assert_eq!(
+            variance(&integral, &integral_squared, 0, 0, 2, 1),
+            17.5 / 6.0
+        );
+    }
+
+    #[test]
+    fn test_variance_uniform_region_is_zero() {
+        let image = GrayImage::from_pixel(4, 3, Luma([200]));
+        let integral = integral_image::<_, u32>(&image);
+        let integral_squared = integral_squared_image::<_, u32>(&image);
+        assert_eq!(variance(&integral, &integral_squared, 0, 0, 3, 2), 0.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "Buffer length")]
+    fn test_row_running_sum_panics_on_short_buffer() {
+        let image = gray_image!(1, 2, 3);
+        let mut buffer = [0u32; 4];
+        row_running_sum(&image, 0, &mut buffer, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "row out of bounds")]
+    fn test_row_running_sum_panics_on_row_out_of_bounds() {
+        let image = gray_image!(1, 2, 3);
+        let mut buffer = [0u32; 3];
+        row_running_sum(&image, 1, &mut buffer, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "image is empty")]
+    fn test_row_running_sum_panics_on_empty_image() {
+        let image = GrayImage::new(0, 1);
+        let mut buffer = [0u32; 2];
+        row_running_sum(&image, 0, &mut buffer, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "Buffer length")]
+    fn test_column_running_sum_panics_on_short_buffer() {
+        let image = gray_image!(1; 2; 3);
+        let mut buffer = [0u32; 4];
+        column_running_sum(&image, 0, &mut buffer, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "column out of bounds")]
+    fn test_column_running_sum_panics_on_column_out_of_bounds() {
+        let image = gray_image!(1; 2; 3);
+        let mut buffer = [0u32; 3];
+        column_running_sum(&image, 1, &mut buffer, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "image is empty")]
+    fn test_column_running_sum_panics_on_empty_image() {
+        let image = GrayImage::new(1, 0);
+        let mut buffer = [0u32; 2];
+        column_running_sum(&image, 0, &mut buffer, 1);
+    }
+
     /// Simple implementation of integral_image to validate faster versions against.
     pub fn integral_image_ref<I>(image: &I) -> Image<Luma<u32>>
     where
