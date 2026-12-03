@@ -41,6 +41,8 @@ getrandom = { version = "0.4.0", default-features = false, features = ["wasm_js"
 
 [dev-dependencies]
 assert_approx_eq = "1.1.0"
+# Tests and benchmarks load PNG fixtures from tests/data.
+image = { version = "0.25.8", default-features = false, features = ["png"] }
 proptest = "1.9.0"
 wasm-bindgen-test = "0.3.38"
 

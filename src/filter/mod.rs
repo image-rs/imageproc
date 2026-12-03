@@ -1059,36 +1059,42 @@ mod benches {
     bench_filter_clamped_rgb!(bench_filter_clamped_rgb_5x5, 5, 300, filter_clamped);
     bench_filter_clamped_rgb!(bench_filter_clamped_rgb_7x7, 7, 300, filter_clamped);
 
+    #[cfg(feature = "rayon")]
     bench_filter_clamped_gray!(
         bench_filter_clamped_parallel_gray_3x3,
         3,
         300,
         filter_clamped_parallel
     );
+    #[cfg(feature = "rayon")]
     bench_filter_clamped_gray!(
         bench_filter_clamped_parallel_gray_5x5,
         5,
         300,
         filter_clamped_parallel
     );
+    #[cfg(feature = "rayon")]
     bench_filter_clamped_gray!(
         bench_filter_clamped_parallel_gray_7x7,
         7,
         300,
         filter_clamped_parallel
     );
+    #[cfg(feature = "rayon")]
     bench_filter_clamped_rgb!(
         bench_filter_clamped_parallel_rgb_3x3,
         3,
         300,
         filter_clamped_parallel
     );
+    #[cfg(feature = "rayon")]
     bench_filter_clamped_rgb!(
         bench_filter_clamped_parallel_rgb_5x5,
         5,
         300,
         filter_clamped_parallel
     );
+    #[cfg(feature = "rayon")]
     bench_filter_clamped_rgb!(
         bench_filter_clamped_parallel_rgb_7x7,
         7,
