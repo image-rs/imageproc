@@ -78,7 +78,7 @@ where
 /// the input, or contains an equal value with lexicographically
 /// lesser coordinates.
 #[allow(clippy::too_many_arguments)]
-fn contains_greater_value<I, C>(
+pub(crate) fn contains_greater_value<I, C>(
     image: &I,
     x: u32,
     y: u32,

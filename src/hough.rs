@@ -4,7 +4,7 @@
 
 use crate::definitions::Image;
 use crate::drawing::draw_line_segment_mut;
-use crate::suppress::suppress_non_maximum;
+use crate::suppress::{contains_greater_value, suppress_non_maximum};
 use image::{GenericImage, GenericImageView, GrayImage, Luma, Pixel};
 use std::f32;
 
@@ -43,8 +43,7 @@ pub fn detect_lines(image: &GrayImage, options: LineDetectionOptions) -> Vec<Pol
     let rmax = ((width * width + height * height) as f64).sqrt() as i32;
 
     // Measure angles in degrees, and use bins of width 1 pixel and height 1 degree.
-    // We use the convention that distances are positive for angles in (0, 180] and
-    // negative for angles in [180, 360).
+    // (r, angle) and (-r, angle + 180) represent the same line.
     let mut acc: Image<Luma<u32>> = Image::new(2 * rmax as u32 + 1, 180u32);
 
     // Precalculate values of (cos(m), sin(m))
@@ -81,6 +80,12 @@ pub fn detect_lines(image: &GrayImage, options: LineDetectionOptions) -> Vec<Pol
         for r in 0..acc_sup.width() {
             let votes = unsafe { acc_sup.unsafe_get_pixel(r, m)[0] };
             if votes >= options.vote_threshold {
+                // A zero threshold includes even suppressed (zeroed) bins.
+                if options.vote_threshold != 0
+                    && suppressed_across_boundary(&acc, r, m, votes, options.suppression_radius)
+                {
+                    continue;
+                }
                 let line = PolarLine {
                     r: (r as i32 - rmax) as f32,
                     angle_in_degrees: m,
@@ -91,6 +96,30 @@ pub fn detect_lines(image: &GrayImage, options: LineDetectionOptions) -> Vec<Pol
     }
 
     lines
+}
+
+// Ordinary non-maximum suppression clips its search at the first and last
+// rows. Across that boundary the angle wraps and the signed distance flips.
+// Compare against the original votes, including peaks suppressed elsewhere.
+fn suppressed_across_boundary(
+    acc: &Image<Luma<u32>>,
+    r: u32,
+    angle: u32,
+    votes: u32,
+    radius: u32,
+) -> bool {
+    let (width, height) = acc.dimensions();
+    if angle >= radius && height - 1 - angle >= radius {
+        return false;
+    }
+    let mirrored = width - 1 - r;
+    let left = mirrored.saturating_sub(radius);
+    let right = width.min(mirrored.saturating_add(radius).saturating_add(1));
+    let above = radius.saturating_sub(angle).min(height);
+    let below = radius.saturating_sub(height - 1 - angle).min(height);
+
+    (above > 0 && contains_greater_value(acc, r, angle, votes, height - above, height, left, right))
+        || (below > 0 && contains_greater_value(acc, r, angle, votes, 0, below, left, right))
 }
 
 /// Draws each element of `lines` on `image` in the provided `color`.
@@ -441,6 +470,50 @@ mod tests {
         let line = detected[0];
         assert_eq!(line.r, 1f32);
         assert_eq!(line.angle_in_degrees, 90);
+    }
+
+    #[test]
+    fn detect_lines_suppresses_across_angle_boundary() {
+        let image = image_with_polar_line(64, 100, 20.0, 0, Luma([255]));
+        let mut options = LineDetectionOptions {
+            vote_threshold: 50,
+            suppression_radius: 0,
+        };
+        let vertical = PolarLine {
+            r: 20.0,
+            angle_in_degrees: 0,
+        };
+        let near_vertical = PolarLine {
+            r: -19.0,
+            angle_in_degrees: 179,
+        };
+        let unsuppressed = detect_lines(&image, options);
+        assert!(unsuppressed.contains(&vertical));
+        assert!(unsuppressed.contains(&near_vertical));
+
+        options.suppression_radius = 1;
+        assert_eq!(detect_lines(&image, options), [vertical]);
+
+        let tilted = GrayImage::from_fn(64, 100, |x, y| Luma([u8::from(x == 20 + y / 57)]));
+        assert_eq!(detect_lines(&tilted, options), [near_vertical]);
+    }
+
+    #[test]
+    fn detect_lines_breaks_ties_across_angle_boundary() {
+        let image = image_with_polar_line(64, 40, 0.0, 0, Luma([255]));
+        for suppression_radius in [1, u32::MAX] {
+            let options = LineDetectionOptions {
+                vote_threshold: 40,
+                suppression_radius,
+            };
+            assert_eq!(
+                detect_lines(&image, options),
+                [PolarLine {
+                    r: 0.0,
+                    angle_in_degrees: 0,
+                }]
+            );
+        }
     }
 
     fn image_with_polar_line(
