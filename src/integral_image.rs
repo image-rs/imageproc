@@ -311,8 +311,8 @@ pub fn variance(
     // TODO: same improvements as for sum_image_pixels, plus check that the given rect is valid.
     let n = (right - left + 1) as f64 * (bottom - top + 1) as f64;
     let sum_sq = sum_image_pixels(integral_squared_image, left, top, right, bottom)[0];
-    let sum = sum_image_pixels(integral_image, left, top, right, bottom)[0];
-    (sum_sq as f64 - (sum as f64).powi(2) / n) / n
+    let sum = sum_image_pixels(integral_image, left, top, right, bottom)[0] as f64;
+    (sum_sq as f64 - sum * sum / n) / n
 }
 
 /// Computes the running sum of one row of image, padded
