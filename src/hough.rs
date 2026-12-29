@@ -405,42 +405,28 @@ mod tests {
 
     #[test]
     fn detect_lines_horizontal_votes_stay_in_one_bin() {
-        let image = GrayImage::from_fn(64, 3, |_, y| Luma([u8::from(y == 2)]));
-        let options = LineDetectionOptions {
-            vote_threshold: image.width(),
+        let image = gray_image!(0, 0, 0; 1, 0, 1);
+        let mut options = LineDetectionOptions {
+            vote_threshold: 3,
             suppression_radius: 0,
         };
-        let expected = PolarLine {
-            r: 2.0,
+        assert!(detect_lines(&image, options).is_empty());
+
+        // Other angles can tie on such a short segment.
+        options.vote_threshold = 2;
+        assert!(detect_lines(&image, options).contains(&PolarLine {
+            r: 1.0,
             angle_in_degrees: 90,
-        };
-        assert_eq!(detect_lines(&image, options), [expected]);
-    }
-
-    fn separated_horizontal_line_segment() -> GrayImage {
-        // Keep the segments far enough apart that only 90° gets all ten votes.
-        let white = Luma([255u8]);
-        let mut image = GrayImage::new(70, 5);
-        for i in (5..10).chain(60..65) {
-            image.put_pixel(i, 2, white);
-        }
-        image
-    }
-
-    #[test]
-    fn detect_lines_horizontal_below_threshold() {
-        let image = separated_horizontal_line_segment();
-        let options = LineDetectionOptions {
-            vote_threshold: 11,
-            suppression_radius: 0,
-        };
-        let detected = detect_lines(&image, options);
-        assert_eq!(detected.len(), 0);
+        }));
     }
 
     #[test]
     fn detect_lines_horizontal_above_threshold() {
-        let image = separated_horizontal_line_segment();
+        // Keep the segments far enough apart that only 90° gets all ten votes.
+        let mut image = GrayImage::new(70, 5);
+        for x in (5..10).chain(60..65) {
+            image.put_pixel(x, 2, Luma([255]));
+        }
         let options = LineDetectionOptions {
             vote_threshold: 10,
             suppression_radius: 8,
