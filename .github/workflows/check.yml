@@ -140,7 +140,9 @@ jobs:
           tool: cargo-msrv@0.18.4
       - name: Verify MSRV
         run: |
-          computed_msrv=$(cargo msrv find --output-format minimal -- cargo check --ignore-rust-version)
+          # Remove only our own lower bound so Cargo still enforces dependency MSRVs.
+          sed -i '/^rust-version = /d' Cargo.toml
+          computed_msrv=$(cargo msrv find --output-format minimal -- cargo check --locked)
 
           # The MSRV explicitly declared in Cargo.toml
           declared_msrv="${{ needs.vars.outputs.msrv }}"
