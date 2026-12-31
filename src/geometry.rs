@@ -2,7 +2,7 @@
 
 use crate::point::{Line, Point, Rotation, distance};
 use num::{NumCast, cast};
-use std::cmp::{Ord, Ordering};
+use std::cmp::Ordering;
 use std::f64::{self, consts::PI};
 
 /// Computes the length of an arc. If `closed` is set to `true` then the distance
@@ -13,7 +13,7 @@ where
 {
     let mut length = arc.windows(2).map(|pts| distance(pts[0], pts[1])).sum();
 
-    if arc.len() > 2 && closed {
+    if arc.len() > 1 && closed {
         length += distance(arc[0], arc[arc.len() - 1]);
     }
 
@@ -201,49 +201,19 @@ where
             start_point = point;
         }
     }
-    points.swap(0, start_point_pos);
-    points.remove(0);
-    points.sort_by(
-        |a, b| match orientation(start_point.to_i32(), a.to_i32(), b.to_i32()) {
-            Orientation::Collinear => {
-                if distance(start_point, *a) < distance(start_point, *b) {
-                    Ordering::Less
-                } else {
-                    Ordering::Greater
-                }
-            }
-            Orientation::Clockwise => Ordering::Greater,
-            Orientation::CounterClockwise => Ordering::Less,
-        },
-    );
+    points.swap_remove(start_point_pos);
+    points.retain(|p| *p != start_point);
+    points.sort_by(|a, b| match orientation(start_point, *a, *b) {
+        Orientation::Collinear => distance(start_point, *a).total_cmp(&distance(start_point, *b)),
+        Orientation::Clockwise => Ordering::Greater,
+        Orientation::CounterClockwise => Ordering::Less,
+    });
 
-    let mut iter = points.iter().peekable();
-    let mut remaining_points = Vec::with_capacity(points.len());
-    while let Some(mut p) = iter.next() {
-        while iter.peek().is_some()
-            && orientation(
-                start_point.to_i32(),
-                p.to_i32(),
-                iter.peek().unwrap().to_i32(),
-            ) == Orientation::Collinear
-        {
-            p = iter.next().unwrap();
-        }
-        remaining_points.push(p);
-    }
-
-    let mut stack: Vec<Point<T>> = vec![Point::new(
-        cast(start_point.x).unwrap(),
-        cast(start_point.y).unwrap(),
-    )];
-
+    let mut stack = vec![start_point];
     for p in points {
         while stack.len() > 1
-            && orientation(
-                stack[stack.len() - 2].to_i32(),
-                stack[stack.len() - 1].to_i32(),
-                p.to_i32(),
-            ) != Orientation::CounterClockwise
+            && orientation(stack[stack.len() - 2], stack[stack.len() - 1], p)
+                != Orientation::CounterClockwise
         {
             stack.pop();
         }
@@ -260,12 +230,22 @@ enum Orientation {
 }
 
 /// Determines whether p -> q -> r is a left turn, a right turn, or the points are collinear.
-fn orientation(p: Point<i32>, q: Point<i32>, r: Point<i32>) -> Orientation {
-    let val = (q.y - p.y) * (r.x - q.x) - (q.x - p.x) * (r.y - q.y);
-    match val.cmp(&0) {
-        Ordering::Equal => Orientation::Collinear,
-        Ordering::Greater => Orientation::Clockwise,
-        Ordering::Less => Orientation::CounterClockwise,
+fn orientation<T: NumCast>(p: Point<T>, q: Point<T>, r: Point<T>) -> Orientation {
+    // Keep fractional coordinates and avoid overflowing integer products.
+    let p = p.to_f64();
+    let q = q.to_f64() - p;
+    let r = r.to_f64() - p;
+    // Recover the rounding error of the second product. With nearly parallel
+    // vectors the two rounded products can be equal even for distinct turns.
+    let yx = q.y * r.x;
+    let error = q.y.mul_add(r.x, -yx);
+    let cross = q.x.mul_add(r.y, -yx) - error;
+    if cross > 0.0 {
+        Orientation::CounterClockwise
+    } else if cross < 0.0 {
+        Orientation::Clockwise
+    } else {
+        Orientation::Collinear
     }
 }
 
@@ -308,6 +288,15 @@ mod tests {
     }
 
     #[test]
+    fn closed_two_point_arc_includes_the_return_segment() {
+        let a = Point::new(1, 1);
+        let b = Point::new(4, 5);
+        assert_eq!(arc_length(&[a, b], true), arc_length(&[a, b, a], false));
+        assert_eq!(arc_length(&[a], true), 0.0);
+        assert_eq!(arc_length::<i32>(&[], true), 0.0);
+    }
+
+    #[test]
     fn convex_hull_points() {
         let star = vec![
             Point::new(100, 20),
@@ -332,6 +321,39 @@ mod tests {
                 Point::new(60, 25)
             ]
         );
+    }
+
+    #[test]
+    fn convex_hull_preserves_fractional_turns() {
+        let a = Point::new(0.25, 0.25);
+        let b = Point::new(0.75, 0.25);
+        let c = Point::new(0.75, 0.75);
+        let d = Point::new(0.25, 0.75);
+        let points = [c, a, Point::new(0.5, 0.5), b, d];
+        assert_eq!(convex_hull(points), [a, b, c, d]);
+    }
+
+    #[test]
+    fn convex_hull_large_integer_turns() {
+        let a = Point::new(0, 0);
+        let b = Point::new(50_000, 0);
+        let c = Point::new(0, 50_000);
+        assert_eq!(convex_hull([c, b, a]), [a, b, c]);
+    }
+
+    #[test]
+    fn convex_hull_nearly_parallel_edges() {
+        // The cross product is one, but both products round to 1e18 in f64.
+        let a = Point::new(0, 0);
+        let b = Point::new(1_000_000_000, 999_999_999);
+        let c = Point::new(1_000_000_001, 1_000_000_000);
+        assert_eq!(convex_hull([a, b, c]), [a, b, c]);
+    }
+
+    #[test]
+    fn convex_hull_repeated_points() {
+        let p = Point::new(1, 2);
+        assert_eq!(convex_hull([p, p, p]), [p]);
     }
 
     #[test]
