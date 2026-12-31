@@ -177,8 +177,11 @@ pub fn oriented_fast(
     seed: Option<u64>,
 ) -> Vec<OrientedFastCorner> {
     let (width, height) = image.dimensions();
-    let (min_x, max_x) = (edge_radius, width - edge_radius);
-    let (min_y, max_y) = (edge_radius, height - edge_radius);
+    let (min_x, max_x) = (edge_radius, width.saturating_sub(edge_radius));
+    let (min_y, max_y) = (edge_radius, height.saturating_sub(edge_radius));
+    if target_num_corners == 0 || min_x >= max_x || min_y >= max_y {
+        return Vec::new();
+    }
     let mut corners = vec![];
 
     let local_threshold = if let Some(t) = threshold {
@@ -194,7 +197,8 @@ pub fn oriented_fast(
         };
         let dist_x = rand::distr::Uniform::new(min_x, max_x).unwrap();
         let dist_y = rand::distr::Uniform::new(min_y, max_y).unwrap();
-        let sample_size = NUM_SAMPLE_POINTS.min((width * height) as usize);
+        let pixel_count = image.pixels().len();
+        let sample_size = NUM_SAMPLE_POINTS.min(pixel_count);
         let sample_coords: Vec<Point<u32>> = (0..sample_size)
             .map(|_| Point::new(dist_x.sample(&mut rng), dist_y.sample(&mut rng)))
             .collect();
@@ -203,15 +207,16 @@ pub fn oriented_fast(
             .map(|c| fast_corner_score(image, 0, c.x, c.y, Fast::Nine))
             .collect();
         fast_scores.sort();
-        let target_corner_fraction = (target_num_corners as f32) / ((width * height) as f32);
-        let fraction_idx = (NUM_SAMPLE_POINTS as f32 * (1. - target_corner_fraction)) as usize;
+        let target_corner_fraction = target_num_corners as f32 / pixel_count as f32;
+        let fraction_idx = (sample_size as f32 * (1. - target_corner_fraction)) as usize;
 
-        fast_scores[fraction_idx]
+        // A very small target fraction can round the index up to sample_size.
+        fast_scores[fraction_idx.min(sample_size - 1)]
     };
 
     // Iterate over every pixel in the image and find potential corners.
-    for y in edge_radius..height - edge_radius {
-        for x in edge_radius..width - edge_radius {
+    for y in min_y..max_y {
+        for x in min_x..max_x {
             if is_corner_fast9(image, local_threshold, x, y) {
                 let score = fast_corner_score(image, local_threshold, x, y, Fast::Nine);
                 corners.push(Corner::new(x, y, score as f32));
@@ -489,6 +494,60 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::Luma;
+
+    #[test]
+    fn test_corner_traits() {
+        let corner = Corner::new(4, 9, 17.5);
+        assert_eq!((corner.x(), corner.y()), (4, 9));
+        assert_eq!(corner.score(), 17.5);
+        assert_eq!(Point::from(corner), Point::new(4, 9));
+    }
+
+    #[test]
+    fn test_fast12_rejects_only_two_opposite_bright_pixels() {
+        let mut image = GrayImage::new(7, 7);
+        image.put_pixel(3, 0, Luma([255]));
+        image.put_pixel(3, 6, Luma([255]));
+        assert!(!is_corner_fast12(&image, 10, 3, 3));
+    }
+
+    #[test]
+    fn test_oriented_fast_automatic_threshold_small_image() {
+        // Only 400 scores are sampled, even though the sample limit is 1000.
+        let image = GrayImage::new(20, 20);
+        assert!(oriented_fast(&image, None, 10, 3, Some(42)).is_empty());
+    }
+
+    #[test]
+    fn test_oriented_fast_empty_search_region_or_zero_target() {
+        let image = GrayImage::new(40, 40);
+        assert!(oriented_fast(&image, None, 0, 3, Some(42)).is_empty());
+        assert!(oriented_fast(&image, None, 5, 20, Some(42)).is_empty());
+        assert!(oriented_fast(&GrayImage::new(0, 0), None, 5, 3, None).is_empty());
+    }
+
+    #[test]
+    fn test_oriented_fast_unseeded_uniform_image() {
+        let image = GrayImage::from_pixel(40, 40, Luma([120]));
+        assert!(oriented_fast(&image, None, 20, 3, None).is_empty());
+    }
+
+    #[test]
+    fn test_oriented_fast_selects_strongest_interior_corners() {
+        let mut image = GrayImage::new(64, 40);
+        for (x, intensity) in [(5, 255), (16, 90), (25, 220), (40, 150)] {
+            image.put_pixel(x, 20, Luma([intensity]));
+        }
+        let result = oriented_fast(&image, Some(10), 2, 15, None);
+        let corners: Vec<_> = result.iter().map(|c| c.corner).collect();
+        assert_eq!(
+            corners,
+            [Corner::new(25, 20, 219.), Corner::new(40, 20, 149.)]
+        );
+        assert_eq!(result[0].orientation, 0.);
+        assert!((result[1].orientation.abs() - std::f32::consts::PI).abs() < 1e-6);
+    }
 
     #[test]
     fn test_is_corner_fast12_12_contiguous_darker_pixels() {
@@ -699,6 +758,41 @@ mod tests {
 
         let score = fast_corner_score(&image, 9, 3, 3, Fast::Nine);
         assert_eq!(score, 9);
+    }
+}
+
+#[cfg(not(miri))]
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use crate::proptest_utils::arbitrary_image;
+    use image::Luma;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn bright_span_matches_circular_windows(
+            circle in any::<[i16; 16]>(), length in 1u8..=17, threshold in any::<i16>(),
+        ) {
+            let expected = length <= 16 && (0..16).any(|start| {
+                (0..usize::from(length)).all(|i| circle[(start + i) % 16] > threshold)
+            });
+            prop_assert_eq!(has_bright_span(&circle, length, threshold), expected);
+        }
+
+        #[test]
+        fn seeded_oriented_fast_is_reproducible_and_ranked(
+            image in arbitrary_image::<Luma<u8>>(7..40, 7..40),
+            target in 1usize..100, seed in any::<u64>(),
+        ) {
+            let result = oriented_fast(&image, None, target, 3, Some(seed));
+            prop_assert!(result == oriented_fast(&image, None, target, 3, Some(seed)));
+            let mut candidates = corners_fast9(&image, 0);
+            candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
+            prop_assert!(result.len() <= target);
+            let actual: Vec<_> = result.iter().map(|c| c.corner).collect();
+            prop_assert_eq!(&actual[..], &candidates[..result.len()]);
+        }
     }
 }
 
