@@ -2,7 +2,6 @@
 
 use crate::definitions::Image;
 use image::{GenericImageView, GrayImage, Pixel, Primitive};
-use num::Bounded;
 
 /// A minimum and maximum value returned by [`min_max()`]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +184,8 @@ where
 /// Returns the peak signal to noise ratio for a clean image and its noisy
 /// approximation. All channels are considered equally. If you do not want this
 /// (e.g. if using RGBA) then change image formats first.
+/// The peak is 1.0 for floating-point channels and the maximum channel
+/// value for integer channels.
 /// See also [peak signal-to-noise ratio (wikipedia)](https://en.wikipedia.org/wiki/Peak_signal-to-noise_ratio).
 pub fn peak_signal_to_noise_ratio<I, J, P>(original: &I, noisy: &J) -> f64
 where
@@ -193,7 +194,7 @@ where
     P: Pixel,
     P::Subpixel: Into<f64> + Primitive,
 {
-    let max: f64 = <P::Subpixel as Bounded>::max_value().into();
+    let max: f64 = P::Subpixel::DEFAULT_MAX_VALUE.into();
     let mse = mean_squared_error(original, noisy);
     20f64 * max.log(10f64) - 10f64 * mse.log(10f64)
 }
@@ -358,6 +359,22 @@ mod tests {
         let rms = root_mean_squared_error(&left, &right);
         let expected = (114f64 / 6f64).sqrt();
         assert_eq!(rms, expected);
+    }
+
+    #[test]
+    fn test_peak_signal_to_noise_ratio_for_float_channels() {
+        use image::{Rgb, Rgb32FImage};
+
+        let black = Rgb32FImage::from_pixel(1, 1, Rgb([0.0; 3]));
+        let gray = Rgb32FImage::from_pixel(1, 1, Rgb([0.5; 3]));
+        let white = Rgb32FImage::from_pixel(1, 1, Rgb([1.0; 3]));
+
+        assert_eq!(peak_signal_to_noise_ratio(&black, &white), 0.0);
+        assert_approx_eq!(
+            peak_signal_to_noise_ratio(&black, &gray),
+            20.0 * 2.0_f64.log10(),
+            1e-12
+        );
     }
 
     #[test]
