@@ -685,6 +685,32 @@ mod tests {
     }
 
     #[test]
+    fn test_brief_packs_pairs_most_significant_bit_first_per_chunk() {
+        let image = horizontal_gradient(40, 40);
+        let mut pairs = neutral_pairs(256);
+        for i in [0, 127, 128, 254] {
+            pairs[i] = pair(5, 15, 25, 15);
+        }
+        let (descriptors, _) = brief(&image, &[Point::new(20, 20)], 256, Some(&pairs)).unwrap();
+        assert_eq!(descriptors[0].bits, [(1 << 127) | 1, (1 << 127) | 2]);
+    }
+
+    #[test]
+    fn test_brief_compares_neighborhoods_instead_of_center_pixels() {
+        let mut image = GrayImage::new(33, 33);
+        // The isolated bright pixel averages to 10, below the surrounding field of 20.
+        image.put_pixel(6, 16, Luma([255]));
+        for y in 14..=18 {
+            for x in 24..=28 {
+                image.put_pixel(x, y, Luma([20]));
+            }
+        }
+        let pairs = vec![pair(5, 15, 25, 15); 128];
+        let (descriptors, _) = brief(&image, &[Point::new(16, 16)], 128, Some(&pairs)).unwrap();
+        assert_eq!(descriptors[0].bits, [u128::MAX]);
+    }
+
+    #[test]
     fn test_brief_every_test_pair_sets_a_distinct_bit() {
         let image = horizontal_gradient(40, 40);
         let keypoints = [Point::new(20, 20)];
@@ -739,6 +765,60 @@ mod tests {
         let (d, _) = brief(&image, &keypoints, 256, None).unwrap();
         assert_eq!(d[0].hamming_distance(&d[1]), 0);
         assert!(d[0].bits.iter().any(|&c| c != 0));
+    }
+}
+
+#[cfg(all(test, not(miri)))]
+mod proptests {
+    use super::*;
+    use crate::proptest_utils::arbitrary_image;
+    use proptest::prelude::*;
+
+    fn direct_average(image: &GrayImage, x: u32, y: u32, radius: u32) -> u32 {
+        let mut sum = 0u32;
+        let mut count = 0;
+        for row in y.saturating_sub(radius)..=(y + radius).min(image.height() - 1) {
+            for col in x.saturating_sub(radius)..=(x + radius).min(image.width() - 1) {
+                sum += u32::from(image.get_pixel(col, row)[0]);
+                count += 1;
+            }
+        }
+        sum.checked_div(count).unwrap_or(0)
+    }
+
+    proptest! {
+        #[test]
+        fn local_average_matches_direct_sum(
+            image in arbitrary_image::<Luma<u8>>(1..16, 1..16),
+            x in 0u32..20, y in 0u32..20, radius in 1u32..20,
+        ) {
+            let actual = local_pixel_average(&integral_image(&image), x, y, radius);
+            prop_assert_eq!(u32::from(actual), direct_average(&image, x, y, radius));
+        }
+
+        #[test]
+        fn brief_matches_direct_comparisons(
+            image in arbitrary_image::<Luma<u8>>(33..42, 33..42),
+            coords in prop::collection::vec(prop::array::uniform4(0..BRIEF_PATCH_DIAMETER), 256),
+        ) {
+            let pairs: Vec<_> = coords.into_iter().map(|[a, b, c, d]| TestPair {
+                p0: Point::new(a, b),
+                p1: Point::new(c, d),
+            }).collect();
+            let keypoints = [Point::new(16, 16), Point::new(image.width() - 17, image.height() - 17)];
+            let (descriptors, _) = brief(&image, &keypoints, pairs.len(), Some(&pairs)).unwrap();
+            prop_assert_eq!(descriptors.len(), keypoints.len());
+            for (descriptor, center) in descriptors.iter().zip(keypoints) {
+                let mean = |p: Point<u32>| direct_average(
+                    &image, center.x + p.x - BRIEF_PATCH_RADIUS, center.y + p.y - BRIEF_PATCH_RADIUS, 2,
+                );
+                for (i, pair) in pairs.iter().enumerate() {
+                    let mask = 1u128 << (127 - i % 128);
+                    let set = descriptor.bits[i / 128] & mask != 0;
+                    prop_assert_eq!(set, mean(pair.p0) < mean(pair.p1), "pair {} at {:?}", i, center);
+                }
+            }
+        }
     }
 }
 
