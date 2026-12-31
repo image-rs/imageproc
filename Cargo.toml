@@ -2,7 +2,7 @@
 name = "imageproc"
 version = "0.28.0"
 authors = ["theotherphil"]
-rust-version = "1.87.0"
+rust-version = "1.89.0"
 edition = "2024"
 license = "MIT"
 description = "Image processing operations"
