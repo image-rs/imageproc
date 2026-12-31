@@ -564,24 +564,25 @@ where
     P: Pixel,
 {
     let (width, height) = image.dimensions();
-    let (tx, ty) = t;
-    let (w, h) = (width as i32, height as i32);
+    let (tx, ty) = (i64::from(t.0), i64::from(t.1));
+    let (w, h) = (i64::from(width), i64::from(height));
     let num_channels = P::CHANNEL_COUNT as usize;
     let mut out = Image::new(width, height);
 
     for y in 0..height {
+        let src_y = i64::from(y) - ty;
         if tx > 0 {
             for x in 0..tx.min(w) {
                 out.put_pixel(
                     x as u32,
                     y,
-                    image.get_pixel_or_extend(x as i64 - tx as i64, y as i64 - ty as i64, extend),
+                    image.get_pixel_or_extend(x - tx, src_y, extend),
                 );
             }
 
             if tx < w {
-                if (0..h).contains(&(y as i32 - ty)) {
-                    let in_base = ((y as i32 - ty) as usize * width as usize) * num_channels;
+                if (0..h).contains(&src_y) {
+                    let in_base = (src_y as usize * width as usize) * num_channels;
                     let out_base = (y as usize * width as usize + (tx as usize)) * num_channels;
                     let len = (w - tx) as usize * num_channels;
                     (*out)[out_base..][..len].copy_from_slice(&(**image)[in_base..][..len]);
@@ -590,11 +591,7 @@ where
                         out.put_pixel(
                             x as u32,
                             y,
-                            image.get_pixel_or_extend(
-                                x as i64 - tx as i64,
-                                y as i64 - ty as i64,
-                                extend,
-                            ),
+                            image.get_pixel_or_extend(x - tx, src_y, extend),
                         );
                     }
                 }
@@ -604,14 +601,13 @@ where
                 out.put_pixel(
                     x as u32,
                     y,
-                    image.get_pixel_or_extend(x as i64 - tx as i64, y as i64 - ty as i64, extend),
+                    image.get_pixel_or_extend(x - tx, src_y, extend),
                 );
             }
 
             if w + tx > 0 {
-                if (0..h).contains(&(y as i32 - ty)) {
-                    let in_base = ((y as i32 - ty) as usize * width as usize
-                        + (tx.unsigned_abs() as usize))
+                if (0..h).contains(&src_y) {
+                    let in_base = (src_y as usize * width as usize + (tx.unsigned_abs() as usize))
                         * num_channels;
                     let out_base = (y as usize * width as usize) * num_channels;
                     let len = (w + tx) as usize * num_channels;
@@ -621,11 +617,7 @@ where
                         out.put_pixel(
                             x as u32,
                             y,
-                            image.get_pixel_or_extend(
-                                x as i64 - tx as i64,
-                                y as i64 - ty as i64,
-                                extend,
-                            ),
+                            image.get_pixel_or_extend(x - tx, src_y, extend),
                         );
                     }
                 }
@@ -1219,6 +1211,21 @@ mod tests {
 
         let translated = translate(&image, (-1, 0), Border::Replicate);
         assert_pixels_eq!(translated, expected);
+    }
+
+    #[test]
+    fn test_translate_min_vertical_offset() {
+        let image = gray_image!(1, 2; 3, 4);
+        let expected = gray_image!(3, 3; 3, 3);
+        let right = translate(&image, (1, i32::MIN), Border::Replicate);
+        assert_pixels_eq!(right, expected);
+
+        let expected = gray_image!(4, 4; 4, 4);
+        let left = translate(&image, (-1, i32::MIN), Border::Replicate);
+        assert_pixels_eq!(left, expected);
+
+        let wrapped = translate(&image, (0, i32::MIN), Border::Wrap);
+        assert_pixels_eq!(wrapped, image);
     }
 
     #[test]
