@@ -60,8 +60,8 @@ fn non_maximum_suppression(
 ) -> Image<Luma<f32>> {
     const RADIANS_TO_DEGREES: f32 = 180f32 / f32::consts::PI;
     let mut out = Image::from_pixel(g.width(), g.height(), Luma([0.0]));
-    for y in 1..g.height() - 1 {
-        for x in 1..g.width() - 1 {
+    for y in 1..g.height().saturating_sub(1) {
+        for x in 1..g.width().saturating_sub(1) {
             let x_gradient = gx[(x, y)][0] as f32;
             let y_gradient = gy[(x, y)][0] as f32;
             let mut angle = (y_gradient).atan2(x_gradient) * RADIANS_TO_DEGREES;
@@ -190,6 +190,15 @@ mod tests {
         assert_eq!(edges.dimensions(), (32, 32));
         // A non-uniform image should produce at least one edge pixel.
         assert!(edges.iter().any(|&p| p > 0));
+    }
+
+    #[test]
+    fn canny_empty_image_does_not_panic() {
+        for (width, height) in [(0, 0), (0, 5), (5, 0)] {
+            let image = GrayImage::new(width, height);
+            let edges = canny(&image, 10.0, 20.0);
+            assert_eq!(edges.dimensions(), (width, height));
+        }
     }
 
     #[test]
