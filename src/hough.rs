@@ -47,10 +47,14 @@ pub fn detect_lines(image: &GrayImage, options: LineDetectionOptions) -> Vec<Pol
     // negative for angles in [180, 360).
     let mut acc: Image<Luma<u32>> = Image::new(2 * rmax as u32 + 1, 180u32);
 
-    // Precalculate values of (cos(m), sin(m))
+    // Precompute (sin, cos) with exact values on the axes. A slightly negative
+    // cos(90°) can make r truncate to y - 1 instead of y for horizontal lines.
     let lut: Vec<(f32, f32)> = (0..180u32)
-        .map(|deg| (deg as f32).to_radians())
-        .map(f32::sin_cos)
+        .map(|deg| match deg {
+            0 => (0.0, 1.0),
+            90 => (1.0, 0.0),
+            _ => (deg as f32).to_radians().sin_cos(),
+        })
         .collect();
 
     for y in 0..height {
@@ -399,39 +403,30 @@ mod tests {
         );
     }
 
-    //  --------------------
-    // |                    |
-    // |                    |
-    // |    *****  *****    |
-    // |                    |
-    // |                    |
-    //  --------------------
-    fn separated_horizontal_line_segment() -> GrayImage {
-        let white = Luma([255u8]);
-        let mut image = GrayImage::new(20, 5);
-        for i in 5..10 {
-            image.put_pixel(i, 2, white);
-        }
-        for i in 12..17 {
-            image.put_pixel(i, 2, white);
-        }
-        image
-    }
-
     #[test]
-    fn detect_lines_horizontal_below_threshold() {
-        let image = separated_horizontal_line_segment();
-        let options = LineDetectionOptions {
-            vote_threshold: 11,
+    fn detect_lines_horizontal_votes_stay_in_one_bin() {
+        let image = gray_image!(0, 0, 0; 1, 0, 1);
+        let mut options = LineDetectionOptions {
+            vote_threshold: 3,
             suppression_radius: 0,
         };
-        let detected = detect_lines(&image, options);
-        assert_eq!(detected.len(), 0);
+        assert!(detect_lines(&image, options).is_empty());
+
+        // Other angles can tie on such a short segment.
+        options.vote_threshold = 2;
+        assert!(detect_lines(&image, options).contains(&PolarLine {
+            r: 1.0,
+            angle_in_degrees: 90,
+        }));
     }
 
     #[test]
     fn detect_lines_horizontal_above_threshold() {
-        let image = separated_horizontal_line_segment();
+        // Keep the segments far enough apart that only 90° gets all ten votes.
+        let mut image = GrayImage::new(70, 5);
+        for x in (5..10).chain(60..65) {
+            image.put_pixel(x, 2, Luma([255]));
+        }
         let options = LineDetectionOptions {
             vote_threshold: 10,
             suppression_radius: 8,
@@ -439,7 +434,7 @@ mod tests {
         let detected = detect_lines(&image, options);
         assert_eq!(detected.len(), 1);
         let line = detected[0];
-        assert_eq!(line.r, 1f32);
+        assert_eq!(line.r, 2f32);
         assert_eq!(line.angle_in_degrees, 90);
     }
 
