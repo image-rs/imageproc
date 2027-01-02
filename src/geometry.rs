@@ -119,10 +119,13 @@ fn rotating_calipers<T>(points: &[Point<T>]) -> [Point<T>; 4]
 where
     T: NumCast + Copy,
 {
+    // Include the edge from the last point back to the first one.
+    let next_points = points.iter().skip(1).chain(points.first());
     let mut edge_angles: Vec<f64> = points
-        .windows(2)
-        .map(|e| {
-            let edge = e[1].to_f64() - e[0].to_f64();
+        .iter()
+        .zip(next_points)
+        .map(|(a, b)| {
+            let edge = b.to_f64() - a.to_f64();
             ((edge.y.atan2(edge.x) + PI) % (PI / 2.)).abs()
         })
         .collect();
@@ -384,6 +387,21 @@ mod tests {
                 Point::new(57, 53)
             ]
         )
+    }
+
+    #[test]
+    fn test_min_area_aligned_with_last_hull_edge() {
+        // The hull starts at the topmost point, so the long edge of this
+        // triangle connects the last point of the hull to the first one.
+        let triangle = [
+            Point::new(0.0, 0.0),
+            Point::new(2100.0, 300.0),
+            Point::new(2400.0, 1100.0),
+        ];
+        let rect = min_area_rect(&triangle);
+        // Twice the area of the triangle, plus the rounding to whole pixels
+        let area = 2.0 * contour_area(&triangle);
+        assert!((contour_area(&rect) - area).abs() < 5e3, "{rect:?}");
     }
 
     #[test]
